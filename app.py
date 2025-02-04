@@ -35,3 +35,74 @@ def harmonize_aliases(df: pd.DataFrame) -> pd.DataFrame:
         if old in df.columns and new not in df.columns:
             df = df.rename(columns={old: new})
     return df
+
+@st.cache_data(show_spinner=False)
+def load_expected_columns(data_path: str) -> pd.Index:
+    """
+    Rebuild exact training feature columns by applying the same preprocessing
+    to the original training CSV used in the notebook.
+    """
+    path = data_path
+    if not os.path.exists(path):
+        alt = os.path.join("content", "CAR DETAILS FROM CAR DEKHO.csv")
+        if os.path.exists(alt):
+            path = alt
+        else:
+            raise FileNotFoundError(
+                f"Training CSV not found. Set DATA_PATH or place the file at:\n- {data_path}\n- {alt}"
+            )
+
+    df = pd.read_csv(path)
+    df = standardize_cols(df)
+    df = harmonize_aliases(df)
+
+    # Drop high-cardinality feature and label used in training
+    for col in ["name", "selling_price"]:
+        if col in df.columns:
+            df = df.drop(col, axis=1)
+
+    # One-hot encode with drop_first=True (exact training behavior)
+    cols_for_dummies = [c for c in CATEGORICAL_COLS if c in df.columns]
+    if len(cols_for_dummies) != len(CATEGORICAL_COLS):
+        missing = sorted(set(CATEGORICAL_COLS) - set(cols_for_dummies))
+        raise KeyError(f"Missing categorical columns in CSV: {missing}. Check your CSV headers.")
+
+    df_enc = pd.get_dummies(df, columns=cols_for_dummies, drop_first=True)
+    return df_enc.columns
+
+def preprocess_input(payload: dict, expected_columns: pd.Index) -> pd.DataFrame:
+    """
+    Training-aligned preprocessing:
+    - standardize names
+    - alias-map to CSV names
+    - drop 'name' and 'selling_price' if present
+    - one-hot encode on CATEGORICAL_COLS with drop_first=True
+    - reindex to expected_columns
+    """
+    X = pd.DataFrame([payload]).copy()
+    X = standardize_cols(X)
+    X = harmonize_aliases(X)
+
+    # Drop unused/high-cardinality and label if included
+    for col in ["name", "selling_price"]:
+        if col in X.columns:
+            X = X.drop(col, axis=1)
+
+    # Ensure numeric
+    for num in ["year", "km_driven"]:
+        if num in X.columns:
+            X[num] = pd.to_numeric(X[num], errors="coerce")
+
+    # One-hot encode like training
+    cols_for_dummies = [c for c in CATEGORICAL_COLS if c in X.columns]
+    X_enc = pd.get_dummies(X, columns=cols_for_dummies, drop_first=True)
+
+    # Align to expected training columns
+    X_proc = X_enc.reindex(columns=expected_columns, fill_value=0)
+
+    # Optional: cast uint8 dummies to bool for consistency
+    for col in X_proc.columns:
+        if str(X_proc[col].dtype) == "uint8":
+            X_proc[col] = X_proc[col].astype(bool)
+
+    return X_proc
