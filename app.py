@@ -106,3 +106,7 @@ def preprocess_input(payload: dict, expected_columns: pd.Index) -> pd.DataFrame:
             X_proc[col] = X_proc[col].astype(bool)
 
     return X_proc
+
+@st.cache_resource(show_spinner=False)
+def load_model(model_path: str):
+    return joblib.load(model_path)
