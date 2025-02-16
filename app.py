@@ -110,3 +110,45 @@ def preprocess_input(payload: dict, expected_columns: pd.Index) -> pd.DataFrame:
 @st.cache_resource(show_spinner=False)
 def load_model(model_path: str):
     return joblib.load(model_path)
+
+# -----------------------------
+# UI
+# -----------------------------
+st.set_page_config(page_title="Car Resale Price Prediction", page_icon="🚗", layout="centered")
+st.title("Car Resale Price Prediction")
+
+with st.sidebar:
+    st.header("Model & Data")
+    st.caption("Set paths here if they differ from defaults.")
+    model_path_in = st.text_input("Model path", value=MODEL_PATH)
+    data_path_in = st.text_input("Training CSV path", value=DATA_PATH)
+    refresh_cols = st.button("Reload training columns")
+
+# Live config from sidebar
+MODEL_PATH = model_path_in or MODEL_PATH
+DATA_PATH = data_path_in or DATA_PATH
+
+# Load resources
+try:
+    if refresh_cols:
+        load_expected_columns.clear()
+    expected_columns = load_expected_columns(DATA_PATH)
+    model = load_model(MODEL_PATH)
+except Exception as e:
+    st.error(f"Startup error: {e}")
+    st.stop()
+
+st.subheader("Enter car details")
+
+col1, col2 = st.columns(2)
+with col1:
+    year = st.number_input("Year", min_value=1980, max_value=2035, value=2014, step=1)
+    km_driven = st.number_input("Km driven", min_value=0, max_value=1_000_000, value=60000, step=100)
+    transmission = st.selectbox("Transmission", ["Manual", "Automatic"])
+with col2:
+    fuel = st.selectbox("Fuel", ["Petrol", "Diesel", "CNG", "LPG", "Electric"])
+    seller_type = st.selectbox("Seller type", ["Individual", "Dealer", "Trustmark Dealer"])
+    owner = st.selectbox(
+        "Owner",
+        ["First Owner", "Second Owner", "Third Owner", "Fourth & Above Owner", "Test Drive Car"]
+    )
