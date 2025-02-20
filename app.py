@@ -152,3 +152,25 @@ with col2:
         "Owner",
         ["First Owner", "Second Owner", "Third Owner", "Fourth & Above Owner", "Test Drive Car"]
     )
+
+if st.button("Predict price", type="primary"):
+    try:
+        # Use canonical training names; alias mapping will still accept UI variants
+        payload = {
+            "year": year,
+            "km_driven": km_driven,
+            "fuel": fuel,
+            "seller_type": seller_type,
+            "transmission": transmission,
+            "owner": owner,
+        }
+        X = preprocess_input(payload, expected_columns)
+        pred = float(model.predict(X)[0])
+
+        st.success(f"Predicted selling price: ₹ {pred:,.0f}")
+        with st.expander("Show model input (after preprocessing)"):
+            st.dataframe(X)
+        with st.expander("Expected training columns"):
+            st.write(list(expected_columns))
+    except Exception as e:
+        st.error(f"Prediction error: {e}")
