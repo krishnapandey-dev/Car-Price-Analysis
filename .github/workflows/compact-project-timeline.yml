@@ -1,0 +1,97 @@
+name: Compact estimated project timeline
+on:
+  push:
+    branches:
+      - maintenance/prepare-compact-timeline-20261211
+permissions:
+  contents: write
+jobs:
+  compact:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 29a9fc52b3671ec9024c0b5cff575491c558efe4
+          fetch-depth: 0
+      - name: Group estimated dates and verify unchanged source
+        shell: python
+        run: |
+          import json
+          SPEC = json.loads("{\"name\":\"Car-Price-Analysis\",\"timestamps\":[\"2025-02-03T09:00:00\",\"2025-02-03T14:00:00\",\"2025-02-04T10:00:00\",\"2025-02-04T16:00:00\",\"2025-02-05T09:00:00\",\"2025-02-05T11:00:00\"],\"head\":\"29a9fc52b3671ec9024c0b5cff575491c558efe4\",\"tree\":\"9f1084b17ea03411b2734eaeef032617de757930\",\"previousEstimated\":6,\"groups\":[[0],[1],[2],[3],[4],[5]],\"importRecords\":0}")
+          import datetime
+          import json
+          import re
+          import subprocess
+          
+          def git(*args, data=None):
+              return subprocess.check_output(['git', *args], input=data)
+          
+          head = SPEC['head']
+          assert git('rev-parse', 'HEAD').decode().strip() == head
+          ordered = git('rev-list', '--reverse', '--topo-order', head).decode().splitlines()
+          estimated, imports = [], []
+          for sha in ordered:
+              message = git('show', '-s', '--format=%B', sha).decode()
+              (estimated if 'Reconstructed-Author-Date:' in message else imports).append(sha)
+          assert len(estimated) == SPEC['previousEstimated']
+          assert len(imports) == SPEC['importRecords']
+          assert ordered == estimated + imports
+          assert sorted(i for group in SPEC['groups'] for i in group) == list(range(len(estimated)))
+          assert len(SPEC['groups']) == len(SPEC['timestamps'])
+          now = str(int(datetime.datetime.now(datetime.timezone.utc).timestamp())).encode() + b' +0000'
+          identity = b'Krishna Pandey <krishnarpandey07@gmail.com>'
+          parent = None
+          created = []
+          
+          def build(original, timestamp=None, title=None):
+              global parent
+              raw = git('cat-file', 'commit', original)
+              header, message = raw.split(b'\n\n', 1)
+              old_lines = header.split(b'\n')
+              assert not any(line.startswith((b'gpgsig ', b'mergetag ')) for line in old_lines)
+              tree = next(line for line in old_lines if line.startswith(b'tree '))
+              lines = [tree]
+              if parent:
+                  assert tree[5:] != git('rev-parse', parent + '^{tree}').strip(), 'Empty reconstructed stage'
+                  lines.append(b'parent ' + parent.encode())
+              if timestamp:
+                  day = timestamp[:10]
+                  stamp = str(int(datetime.datetime.fromisoformat(timestamp + '+05:30').timestamp())).encode() + b' +0530'
+                  lines += [b'author ' + identity + b' ' + stamp, b'committer ' + identity + b' ' + now]
+                  content = message.decode()
+                  if title:
+                      content = title + '\n' + content.split('\n', 1)[1]
+                  content = re.sub(r'^Reconstructed-Author-Date:.*$',
+                                   'Reconstructed-Author-Date: ' + day + ' (estimate from owner-recalled working span)',
+                                   content, flags=re.MULTILINE)
+                  content = content.rstrip() + '\nPrevious-Reconstruction-Commit: ' + original + '\n'
+                  message = content.encode()
+              else:
+                  lines += [line for line in old_lines if line.startswith((b'author ', b'committer '))]
+              parent = git('hash-object', '-t', 'commit', '-w', '--stdin',
+                           data=b'\n'.join(lines) + b'\n\n' + message).decode().strip()
+              assert git('rev-parse', original + '^{tree}') == git('rev-parse', parent + '^{tree}')
+              return parent
+          
+          for i, group in enumerate(SPEC['groups']):
+              title = SPEC.get('titles', [None] * len(SPEC['groups']))[i]
+              sha = build(estimated[group[-1]], SPEC['timestamps'][i], title)
+              created.append(sha)
+          for original in imports:
+              sha = build(original)
+              for fmt in ['%aI', '%cI', '%B']:
+                  assert git('show', '-s', '--format=' + fmt, original) == git('show', '-s', '--format=' + fmt, sha)
+          git('diff', '--exit-code', head, parent)
+          assert len(git('rev-list', parent).decode().splitlines()) == len(created) + len(imports)
+          assert git('rev-parse', head + '^{tree}') == git('rev-parse', parent + '^{tree}')
+          actual = [git('show', '-s', '--format=%aI', sha).decode().strip() for sha in created]
+          assert actual == [stamp + '+05:30' for stamp in SPEC['timestamps']]
+          assert actual == sorted(actual)
+          assert all(git('show', '-s', '--format=%ae', sha).strip() == b'krishnarpandey07@gmail.com' for sha in git('rev-list', parent).decode().splitlines())
+          assert git('ls-remote', 'origin', 'refs/heads/main').decode().split()[0] == head
+          print(json.dumps({'name': SPEC['name'], 'old_head': head, 'new_head': parent,
+                            'commits': len(created) + len(imports), 'source_tree_unchanged': True,
+                            'estimated_timestamps': actual}, sort_keys=True))
+          git('push', 'origin', parent + ':refs/heads/maintenance/compact-project-timeline-20261211')
+          
