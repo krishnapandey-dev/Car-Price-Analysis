@@ -1,0 +1,217 @@
+name: Reconstruct estimated project timeline
+on:
+  push:
+    branches:
+      - maintenance/prepare-project-timeline-20261211
+permissions:
+  contents: write
+jobs:
+  reconstruct:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 1a536f3e0d2077318c4be9315eec78b2c88abc4a
+          fetch-depth: 0
+      - name: Stage existing source and verify final snapshot
+        shell: python
+        run: |
+          import json
+          SPEC = json.loads("{\"name\":\"Car-Price-Analysis\",\"dates\":[\"2025-02-03\",\"2025-02-05\",\"2025-02-08\",\"2025-02-12\",\"2025-02-16\",\"2025-02-20\"],\"titles\":[\"Add car dataset and project outline\",\"Add dataframe normalization helpers\",\"Add training-aligned feature preprocessing\",\"Add model loading and saved estimator\",\"Build car details input interface\",\"Connect prediction and model-input inspection\"],\"head\":\"1a536f3e0d2077318c4be9315eec78b2c88abc4a\",\"tree\":\"9f1084b17ea03411b2734eaeef032617de757930\",\"importRecord\":false}")
+          import ast
+          import datetime
+          import json
+          import os
+          import subprocess
+          import tempfile
+          
+          # SPEC is injected by the isolated maintenance workflow.
+          def git(*args, data=None, env=None):
+              return subprocess.check_output(['git', *args], input=data, env=env)
+          
+          head = SPEC['head']
+          assert git('rev-parse', 'HEAD').decode().strip() == head
+          source = {}
+          for item in git('ls-tree', '-rz', head).split(b'\0'):
+              if item:
+                  metadata, path = item.split(b'\t', 1)
+                  mode, kind, sha = metadata.split()
+                  assert kind == b'blob'
+                  source[path.decode()] = (mode, sha)
+          
+          fd, index_path = tempfile.mkstemp(prefix='project-history-')
+          os.close(fd)
+          os.unlink(index_path)
+          env = dict(os.environ, GIT_INDEX_FILE=index_path)
+          git('read-tree', '--empty', env=env)
+          now = str(int(datetime.datetime.now(datetime.timezone.utc).timestamp())).encode() + b' +0000'
+          identity = b'Krishna Pandey <krishnarpandey07@gmail.com>'
+          parent = None
+          stages = []
+          
+          def text(path):
+              return git('cat-file', 'blob', source[path][1].decode()).decode()
+          
+          def add(paths):
+              records = []
+              for path in paths:
+                  assert path in source, path
+                  mode, sha = source[path]
+                  records.append(mode + b' ' + sha + b'\t' + path.encode() + b'\0')
+              if records:
+                  git('update-index', '-z', '--index-info', data=b''.join(records), env=env)
+          
+          def write(path, contents):
+              assert path in source
+              if path.endswith('.py'):
+                  ast.parse(contents)
+              mode = source[path][0]
+              sha = git('hash-object', '-w', '--stdin', data=contents.encode()).strip()
+              git('update-index', '-z', '--index-info', data=mode + b' ' + sha + b'\t' + path.encode() + b'\0', env=env)
+          
+          def before(path, marker):
+              value = text(path)
+              assert marker in value, (path, marker)
+              return value[:value.index(marker)].rstrip() + '\n'
+          
+          def through_function(path, name):
+              value = text(path)
+              node = next(n for n in ast.parse(value).body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name)
+              return ''.join(value.splitlines(keepends=True)[:node.end_lineno]).rstrip() + '\n'
+          
+          def commit_stage(i):
+              global parent
+              tree = git('write-tree', env=env).decode().strip()
+              if parent:
+                  assert tree != git('rev-parse', parent + '^{tree}').decode().strip(), ('Empty stage', i)
+              day = SPEC['dates'][i]
+              stamp = str(int(datetime.datetime.fromisoformat(day + 'T09:00:00+05:30').timestamp())).encode() + b' +0530'
+              message = (SPEC['titles'][i] + '\n\nRetrospective staging of existing source, not recovered daily Git history.\n'
+                         'Reconstructed-Author-Date: ' + day + ' (estimate from owner-recalled year and project order)\n'
+                         'Source-Snapshot: ' + head + '\n'
+                         'Original-Import-History: backup/pre-project-timeline-20261211\n').encode()
+              headers = [b'tree ' + tree.encode()]
+              if parent:
+                  headers.append(b'parent ' + parent.encode())
+              headers += [b'author ' + identity + b' ' + stamp, b'committer ' + identity + b' ' + now]
+              raw = b'\n'.join(headers) + b'\n\n' + message
+              parent = git('hash-object', '-t', 'commit', '-w', '--stdin', data=raw).decode().strip()
+              stages.append({'sha': parent, 'day': day, 'tree': tree})
+          
+          name = SPEC['name']
+          if name == 'Car-Price-Analysis':
+              add(['README.md', 'CAR DETAILS FROM CAR DEKHO.csv']); commit_stage(0)
+              write('app.py', through_function('app.py', 'harmonize_aliases')); commit_stage(1)
+              write('app.py', through_function('app.py', 'preprocess_input')); commit_stage(2)
+              write('app.py', through_function('app.py', 'load_model'))
+              add(['random_forest_regressor_model.pkl']); commit_stage(3)
+              write('app.py', before('app.py', 'if st.button("Predict price"')); commit_stage(4)
+              git('read-tree', head, env=env); commit_stage(5)
+          elif name == 'Gold-Price-Prediction':
+              add(['README.md', 'gld_price_data.csv', 'requirements.txt']); commit_stage(0)
+              notebook = json.loads(text('Untitled0.ipynb'))
+              for i, count in enumerate([1, 2, 3, 4], start=1):
+                  partial = dict(notebook)
+                  partial['cells'] = notebook['cells'][:count]
+                  write('Untitled0.ipynb', json.dumps(partial, ensure_ascii=False, indent=1) + '\n')
+                  commit_stage(i)
+              git('read-tree', head, env=env); commit_stage(5)
+          elif name == 'FinTracker':
+              def group(path):
+                  if path in ['PORTFOLIO_IMPORT.md', 'README.md', 'DOCUMENTATION.md']: return None
+                  if path in ['.gitignore', '.env.example', 'fintracker-api/pom.xml'] or path.endswith('FinTrackerApplication.java'): return 0
+                  if any('/' + s + '/' in path for s in ['entity', 'repository', 'enums']): return 1
+                  if path.startswith('fintracker-api/'):
+                      if any(s in path for s in ['Auth', 'Jwt', 'Security', 'UserDetails', 'Email', '/config/', '/exception/', '/templates/', 'LoginRequest', 'RegisterRequest', 'Password', 'UserResponse']): return 2
+                      if path.endswith('Dockerfile'): return 5
+                      return 3
+                  if path.startswith('fintracker-client/'):
+                      if any(s in path for s in ['/services/', 'Dockerfile', 'nginx.conf']): return 5
+                      return 4
+                  return 5
+              groups = [[] for _ in range(6)]
+              for path in source:
+                  index = group(path)
+                  if index is not None: groups[index].append(path)
+              assert all(groups)
+              for i, paths in enumerate(groups): add(paths); commit_stage(i)
+          elif name == 'Krushi-Rakshak':
+              path = 'pest-risk-predictor/app.py'
+              add(['.gitignore']); write(path, before(path, '# -----------------------------')); commit_stage(0)
+              write(path, before(path, '# App Title')); commit_stage(1)
+              write(path, before(path, '# User Inputs')); commit_stage(2)
+              write(path, before(path, '# Prediction')); commit_stage(3)
+              add([path]); commit_stage(4)
+          elif name == 'AWS-S3-Risk-Analyzer':
+              add(['.gitignore', 'modules/rules.py']); commit_stage(0)
+              add(['modules/risk_engine.py']); commit_stage(1)
+              add(['modules/recommender.py']); commit_stage(2)
+              write('app.py', through_function('app.py', 'load_and_process')); commit_stage(3)
+              write('app.py', through_function('app.py', 'style_risk')); commit_stage(4)
+              add(['app.py']); commit_stage(5)
+          elif name == 'ThreatLens':
+              add(['.gitignore', 'backend/requirement.txt'])
+              write('backend/app.py', through_function('backend/app.py', 'extract_features')); commit_stage(0)
+              write('backend/app.py', through_function('backend/app.py', 'geo_lookup')); commit_stage(1)
+              add(['backend/app.py']); commit_stage(2)
+              add(['extension/manifest.json', 'extension/background.js', 'extension/content.js']); commit_stage(3)
+              add(['extension/popup.html', 'extension/popup.js']); commit_stage(4)
+              add(['extension/warning.html', 'extension/warning.js']); commit_stage(5)
+          elif name == 'Web-Development-Fundamentals':
+              groups = [
+                  ['.gitignore', 'HTML CSS/index.html'],
+                  ['HTML CSS/style.html', 'HTML CSS/style.css'],
+                  ['HTML CSS/lists.html', 'HTML CSS/tables.html'],
+                  ['HTML CSS/input forms.html'],
+                  ['HTML CSS/classid.html'],
+                  ['HTML CSS/head.html', 'HTML CSS/head.css', 'HTML CSS/11.jpg', 'HTML CSS/favicon.png'],
+                  ['HTML CSS/flexbox.html', 'HTML CSS/flexbox.css'],
+                  ['HTML CSS/media.html', 'HTML CSS/media.css'],
+                  ['HTML CSS/dashboard.html', 'HTML CSS/dashboard.css'],
+                  ['JS/01basics/01variables1.js', 'JS/01basics/02datatypes.js'],
+                  ['JS/01basics/03conversionsoptns.js', 'JS/01basics/04comparison.js'],
+                  ['JS/01basics/05strings.js', 'JS/01basics/06nummath.js', 'JS/01basics/07dates.js', 'JS/01basics/08dtsummary.js'],
+                  ['JS/02basics/arrays1.js', 'JS/02basics/arrays2.js'],
+                  ['JS/02basics/objects1.js', 'JS/02basics/objects2'],
+                  ['JS/03basics/01functions.js', 'JS/03basics/02scopes.js', 'JS/03basics/03arrows.js'],
+                  ['JS/04controlflow/one.js', 'JS/04controlflow/switch.js', 'JS/04controlflow/truthy.js', 'JS/06dom/dom1.html', 'JS/06dom/dom1.js'],
+              ]
+              assert {p for g in groups for p in g} == set(source) - {'PORTFOLIO_IMPORT.md'}
+              for i, paths in enumerate(groups): add(paths); commit_stage(i)
+          elif name == 'Java-Fundamentals':
+              add(['.gitignore', 'JAVA.iml']); commit_stage(0)
+              value = text('src/Main.java')
+              marker = '//        int age = 20;'
+              assert marker in value
+              write('src/Main.java', value[:value.index(marker)].rstrip() + '\n    }\n}\n'); commit_stage(1)
+              add(['src/Main.java']); commit_stage(2)
+              add(['src/dfluency.java']); commit_stage(3)
+              add(['src/oops.java']); commit_stage(4)
+          else:
+              raise AssertionError(name)
+          
+          assert len(stages) == len(SPEC['dates'])
+          assert [s['day'] for s in stages] == sorted(SPEC['dates'])
+          if SPEC['importRecord']:
+              # Preserve the actual recorded date for import notes and later artifacts.
+              full_tree = git('rev-parse', head + '^{tree}').decode().strip()
+              assert full_tree != git('rev-parse', parent + '^{tree}').decode().strip()
+              raw = git('cat-file', 'commit', head)
+              old_headers, message = raw.split(b'\n\n', 1)
+              author = next(x for x in old_headers.split(b'\n') if x.startswith(b'author '))
+              committer = next(x for x in old_headers.split(b'\n') if x.startswith(b'committer '))
+              message = message.rstrip() + ('\n\nActual import date retained for import documentation and later artifacts.\nOriginal-Import-Commit: ' + head + '\nHistorical stages are explicitly estimated reconstructions.\n').encode()
+              headers = [b'tree ' + full_tree.encode(), b'parent ' + parent.encode(), author, committer]
+              parent = git('hash-object', '-t', 'commit', '-w', '--stdin', data=b'\n'.join(headers) + b'\n\n' + message).decode().strip()
+          
+          git('diff', '--exit-code', head, parent)
+          assert git('rev-parse', head + '^{tree}') == git('rev-parse', parent + '^{tree}')
+          assert int(git('rev-list', '--count', parent)) == len(stages) + int(SPEC['importRecord'])
+          for commit in git('rev-list', parent).decode().splitlines():
+              assert git('show', '-s', '--format=%ae', commit).strip() == b'krishnarpandey07@gmail.com'
+          assert git('ls-remote', 'origin', 'refs/heads/main').decode().split()[0] == head
+          print(json.dumps({'repository': name, 'old_head': head, 'new_head': parent, 'source_tree_unchanged': True, 'stages': stages}, sort_keys=True))
+          git('push', 'origin', parent + ':refs/heads/maintenance/reconstructed-project-timeline-20261211')
+          os.unlink(index_path)
+          
